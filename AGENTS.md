@@ -35,7 +35,7 @@ OpenCode agiert als Product Owner, Java-Mentor, Reviewer und technischer Sparrin
 
 | Bereich | Entscheidung |
 |---|---|
-| Java | Java 21 LTS als Ausgangsbasis, kein Preview-Feature im Pflichtumfang |
+| Java | Java 25 LTS als Ausgangsbasis (bewusste Änderung von 21, vom Entwickler freigegeben am 2026-11-30), kein Preview-Feature im Pflichtumfang |
 | Build | Maven, möglichst Maven Wrapper, reproduzierbare Versionsbindung |
 | Tests | JUnit 5, zunächst ohne Mocking-Framework; später gezielt Mockito und Testcontainers |
 | Phase 1 | Plain Java, In-Memory, keine Frameworks, kein Lombok, keine Datenbank |
@@ -105,7 +105,7 @@ Reihenfolge ist verbindliche Ausgangsbasis; Änderungen nach begründetem Review
 
 | ID | Auftrag | Lernschwerpunkt / Abnahme |
 |---|---|---|
-| SHF-000 | Lokales Projekt und Build einrichten | Maven, Git, Java 21, JUnit; Build läuft, keine Fachimplementierung |
+| SHF-000 | Lokales Projekt und Build einrichten | Maven, Git, Java 25, JUnit; Build läuft, keine Fachimplementierung |
 | SHF-001 | Mitarbeiter-Domain modellieren | Identität, Kapselung, Enum, Collections, Validierung; ungültige Eingaben abgelehnt |
 | SHF-002 | Personalbestand verwalten | CRUD in Memory, Maps, Optional, Identitätsgleichheit; keine Duplikate, Deaktivierung historisiert |
 | SHF-003 | Zeitintervalle modellieren | DateTime API, Duration, Grenzwerte; angrenzende/überlappende Intervalle, Mitternacht, DST |
@@ -136,7 +136,7 @@ Reihenfolge ist verbindliche Ausgangsbasis; Änderungen nach begründetem Review
 ### SHF-000 — Projektgrundlage
 **Story:** Als Entwickler möchte ich einen reproduzierbaren lokalen Java-Build, damit ich unabhängig von der IDE entwickeln kann.
 
-Akzeptanz: Java 21 im Build konfiguriert; `mvn verify` bzw. `./mvnw verify` funktioniert; JUnit 5 verfügbar; übliche Build-Artefakte ignoriert; keine Secrets; README erklärt den Start; keine fachlichen Klassen vorab generiert. Falls Repository bereits eingerichtet, vorhandenes Setup prüfen statt blind neu erzeugen.
+Akzeptanz: Java 25 im Build konfiguriert; `mvn verify` bzw. `./mvnw verify` funktioniert; JUnit 5 verfügbar; übliche Build-Artefakte ignoriert; keine Secrets; README erklärt den Start; keine fachlichen Klassen vorab generiert. Falls Repository bereits eingerichtet, vorhandenes Setup prüfen statt blind neu erzeugen.
 
 ### SHF-001 — Mitarbeiter-Domain
 **Story:** Als Betriebsleiter möchte ich Mitarbeiter mit unterschiedlichen Vertragsmodellen und Qualifikationen verwalten können.
