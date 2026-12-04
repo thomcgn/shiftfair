@@ -110,6 +110,7 @@ Reihenfolge ist verbindliche Ausgangsbasis; Änderungen nach begründetem Review
 | SHF-002 | Personalbestand verwalten | CRUD in Memory, Maps, Optional, Identitätsgleichheit; keine Duplikate, Deaktivierung historisiert |
 | SHF-003 | Zeitintervalle modellieren | DateTime API, Duration, Grenzwerte; angrenzende/überlappende Intervalle, Mitternacht, DST |
 | SHF-004 | Verfügbarkeiten und Schichtbedarf erfassen | Collections, Generics, Domänenregeln; mehrere Rollen/Zeiträume |
+| SHF-004A | Betrieb, Öffnungszeiten und Bedarfsermittlung | Betriebstyp, Kapazität, Küche, Betriebstage, Live-Musik, Ticket-/No-Show-Prognose; konfigurierbare Regel erzeugt `ShiftDemand`; keine Compliance-Garantie |
 | SHF-005 | Manuelle Schichtzuordnung | Beziehungen, Zustände; Qualifikationen und Überlappung validiert |
 | SHF-006 | Ist-Schichten und Pausen | Duration, Aggregation; tatsächliche Nettozeit korrekt |
 | SHF-007 | Geschäftstag und Pool | Zeitfenster, Geldmodell, Eingabevalidierung; Bar/Karte getrennt |

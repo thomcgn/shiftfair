@@ -12,7 +12,7 @@ flowchart TD
 
     subgraph P1["Phase 1 – Plain Java, In-Memory"]
         direction TB
-        S001["SHF-001<br/>Mitarbeiter-Domain"] --> S002["SHF-002<br/>Personalbestand"] --> S003["SHF-003<br/>Zeitintervalle"] --> S004["SHF-004<br/>Verfügbarkeit und Bedarf"] --> S005["SHF-005<br/>Manuelle Schichtzuordnung"] --> S006["SHF-006<br/>Ist-Schichten und Pausen"] --> S007["SHF-007<br/>Geschäftstag und Pool"] --> S008["SHF-008<br/>Gleich- und Zeitverteilung"] --> S009["SHF-009<br/>Gewichtete Verteilung"] --> S010["SHF-010<br/>Abschluss und Korrekturen"] --> S011["SHF-011<br/>Dienstplan-Validator"] --> S012["SHF-012<br/>Greedy-Planer"] --> S013["SHF-013<br/>Backtracking"] --> S014["SHF-014<br/>Fairness und Optimierung"] --> S015["SHF-015<br/>Parallelisierung und Abbruch"] --> S016["SHF-016<br/>Import/Export"]
+        S001["SHF-001<br/>Mitarbeiter-Domain"] --> S002["SHF-002<br/>Personalbestand"] --> S003["SHF-003<br/>Zeitintervalle"] --> S004["SHF-004<br/>Verfügbarkeit und Bedarf"] --> S004A["SHF-004A<br/>Betrieb und Bedarfsermittlung"] --> S005["SHF-005<br/>Manuelle Schichtzuordnung"] --> S006["SHF-006<br/>Ist-Schichten und Pausen"] --> S007["SHF-007<br/>Geschäftstag und Pool"] --> S008["SHF-008<br/>Gleich- und Zeitverteilung"] --> S009["SHF-009<br/>Gewichtete Verteilung"] --> S010["SHF-010<br/>Abschluss und Korrekturen"] --> S011["SHF-011<br/>Dienstplan-Validator"] --> S012["SHF-012<br/>Greedy-Planer"] --> S013["SHF-013<br/>Backtracking"] --> S014["SHF-014<br/>Fairness und Optimierung"] --> S015["SHF-015<br/>Parallelisierung und Abbruch"] --> S016["SHF-016<br/>Import/Export"]
     end
 
     subgraph P2["Phase 2 – Spring Boot, PostgreSQL"]
@@ -40,8 +40,8 @@ flowchart TD
     classDef open fill:#f8f9fa,stroke:#6c757d,color:#212529;
     classDef optional fill:#e2e3e5,stroke:#383d41,color:#383d41;
 
-    class S000,S001,S002,S003 done;
-    class S004 current;
+    class S000,S001,S002,S003,S004 done;
+    class S004A current;
     class S005,S006,S007,S008,S009,S010,S011,S012,S013,S014,S015,S016 open;
     class S017,S018,S019,S020,S021,S022,S023 open;
     class S024 optional;

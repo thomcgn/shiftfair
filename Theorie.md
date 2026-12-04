@@ -44,6 +44,7 @@ Jeder Eintrag hat dieselbe Form:
 | Halboffene Grenzen | [#halboffene-grenzen-inklusiv-unten-exklusiv-oben](#halboffene-grenzen-inklusiv-unten-exklusiv-oben) |
 | Ortszeit und DST | [#rückblick-ortszeit-und-dst](#rückblick-ortszeit-und-dst) |
 | Bedeutung von Überlappung | [#bedeutung-von-überlappung](#bedeutung-von-überlappung) |
+| Verfügbarkeit und Bedarf | [#rückblick-verfügbarkeit-und-bedarf](#rückblick-verfügbarkeit-und-bedarf) |
 
 ---
 
@@ -1417,3 +1418,99 @@ einer Person und ihrer Verfügbarkeit (Merksatz 23).
 
 **Schlagwörter:** `overlap predicate`, `same person`, `coverage`, `headcount`,
 `break validation`, `specification`, `validator`.
+
+---
+
+## Rückblick: Verfügbarkeit und Bedarf
+
+### 1. Lernziel
+
+Nach diesem Abschnitt kannst du gespeicherte Fakten von abgeleiteten Sichten trennen,
+„Anzahl pro Rolle" typsicher abbilden und den `TimeInterval` aus SHF-003 wiederverwenden,
+ohne die Intervall-Logik zu duplizieren.
+
+### 2. Grundbegriff: Fakt versus Sicht
+
+| | gespeichert | abgeleitet |
+|---|---|---|
+| Verfügbarkeit eines Mitarbeiters | ja | — |
+| Bedarf für Rolle + Zeitraum | ja | — |
+| „Mitarbeiter, die Service können" | nein | Filter: aktiv + qualifiziert + verfügbar |
+| „Schichten, auf die sich jemand eintragen kann" | nein | Filter: Bedarf ∩ Verfügbarkeit |
+
+Wer eine abgeleitete Sicht zusätzlich speichert, erzeugt einen **zweiten Datenbestand**, der
+veralten kann. Das verletzt DRY und führt zu widersprüchlichen Antworten, sobald sich
+Verfügbarkeit oder Bedarf ändern.
+
+**Beispiel außerhalb der Gastronomie.** Die Speisekarte ist der Fakt. Die Liste „was Tom
+heute essen kann" ist eine Sicht — man errechnet sie aus Karte und Allergien. Wer diese
+Liste abspeichert und die Karte ändert, hat morgen eine falsche Liste.
+
+### 3. Die gewählte Struktur
+
+```
+de.shiftfair.planning
+  Availability          = employeeId + TimeInterval
+  ShiftDemand           = TimeInterval + Qualification + requiredCount
+  AvailabilityRegistry  = Map<UUID, List<Availability>>
+  DemandRegistry        = List<ShiftDemand> + Abfragen
+```
+
+- `Availability` und `ShiftDemand` sind **Records** — unveränderliche Werte ohne Identität.
+- Die Register sind die **zustandsbehafteten** In-memory-Behälter (Phase 1, keine DB).
+- `TimeInterval` wird unverändert übernommen — keine zweite Dauer- oder DST-Logik.
+
+### 4. „Anzahl pro Rolle" ohne Magic Indices
+
+Ein `int[]` oder eine Liste mit „Index 0 = SERVICE" ist fragil: Reihenfolge wird zur
+Bedeutung. Die robuste Form ist eine Zuordnung mit der **Rolle als Schlüssel**:
+
+```
+SERVICE → 3
+BAR     → 1
+KÜCHE   → 2
+```
+
+`EnumMap` ist genau dafür da: geschlossene Schlüsselmenge, typsicher, kein String-Parsen.
+`countsAt(instant)` summiert alle Bedarfe, deren Intervall den Zeitpunkt enthält, und gibt
+eine **unveränderliche** Map zurück. Fehlt eine Rolle, ist sie nicht vorhanden — das
+bedeutet „kein Bedarf", nicht „Anzahl 0".
+
+### 5. Überlappende Verfügbarkeiten
+
+Für dieselbe Person werden überlappende Fenster **abgelehnt**, nicht zusammengeführt.
+Zusammenführen wäre eine *stillschweigende Korrektur*: Der Aufrufer glaubt, zwei Fenster
+übergeben zu haben, und bekommt eines zurück. Ablehnen macht den Konflikt sichtbar.
+
+Bei **verschiedenen** Personen ist dieselbe Zeit erlaubt — das ist Besetzung, kein Konflikt
+(Merksatz 23).
+
+### 6. Fehler im eigenen Test — lehrreich
+
+Der erste Test `multipleWindowsAreSorted` legte `[11,13)` und `[10,12)` an. Diese Fenster
+überlappen sich — das Register hat korrekt abgelehnt, und der Test ist mit einem
+`IllegalArgumentException` fehlgeschlagen. Korrekt ist `[10,12)` und `[12,13)`: angrenzend,
+nicht überlappend.
+
+> **Merksatz 24:** Auch Testdaten müssen die Invariante erfüllen, die der Test prüfen will.
+> Ein roter Test ist nicht immer ein Produktionsfehler — manchmal ist das fixture falsch.
+
+### 7. Zeitangaben
+
+Die Frühschicht ist nicht „immer 18–24" als Identität, sondern ein **Wert** `[18:00,
+00:00 des Folgetags)`. „24 Uhr" wird als expliziter Zeitpunkt am nächsten Tag mit Datum
+geschrieben — nie als Zahl 24 (Merksatz 18).
+
+> **Merksatz 25:** Wiederverwende den **Typ** `TimeInterval`, nicht einen an einen Schichtnamen
+> gebundenen Wert. Der Name „Früh" ist ein Label, kein Zeitpunkt.
+
+### 8. Regeln für die Zukunft
+
+1. Speichere Fakten, leite Sichten ab — pflege niemals beides.
+2. Rolle als Schlüssel, nie als Listenposition.
+3. Leere Abfrage = „kein Bedarf", nicht „0".
+4. Überlappung pro Person ablehnen, über Personen hinweg zulassen.
+5. `TimeInterval` für alles Zeitliche wiederverwenden; Datum an beiden Enden explizit.
+
+**Schlagwörter:** `derived view`, `EnumMap`, `availability`, `demand`, `headcount`,
+`defensive copy`, `TimeInterval`, `DRY`.
