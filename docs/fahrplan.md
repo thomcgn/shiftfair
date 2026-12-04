@@ -40,9 +40,9 @@ flowchart TD
     classDef open fill:#f8f9fa,stroke:#6c757d,color:#212529;
     classDef optional fill:#e2e3e5,stroke:#383d41,color:#383d41;
 
-    class S000,S001,S002,S003,S004,S004A done;
-    class S005 current;
-    class S006,S007,S008,S009,S010,S011,S012,S013,S014,S015,S016 open;
+    class S000,S001,S002,S003,S004,S004A,S005 done;
+    class S006 current;
+    class S007,S008,S009,S010,S011,S012,S013,S014,S015,S016 open;
     class S017,S018,S019,S020,S021,S022,S023 open;
     class S024 optional;
 ```

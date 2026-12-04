@@ -32,8 +32,9 @@ Stand der Beispiele: 2026-12-04, nach SHF-004A inklusive Mehrfach-Events und Res
 7. [Bedarfsermittlung, Events und Reservierungen](#7-bedarfsermittlung-events-und-reservierungen)
 8. [Testmethodik als Spezifikation](#8-testmethodik-als-spezifikation)
 9. [Review, Abnahme und Git-Flow](#9-review-abnahme-und-git-flow)
-10. [Merksätze — vollständige Liste](#10-merksätze—vollständige-liste)
-11. [Anhang A — Vollständige Testdateien](#anhang-a—vollständige-testdateien)
+10. [Manuelle Schichtzuordnung](#10-manuelle-schichtzuordnung)
+11. [Merksätze — vollständige Liste](#11-merksätze—vollständige-liste)
+12. [Anhang A — Vollständige Testdateien](#anhang-a—vollständige-testdateien)
 
 
 ---
@@ -1104,6 +1105,15 @@ public record TimeInterval(Instant start, Instant end) {
         }
 
         return !instant.isBefore(start) && instant.isBefore(end);
+    }
+
+    /** Ob ein anderes Intervall vollständig in diesem liegt — inklusive der Grenzen. */
+    public boolean contains(TimeInterval other) {
+        if (other == null) {
+            throw new IllegalArgumentException("TimeInterval cannot be null.");
+        }
+
+        return !other.start.isBefore(start) && !other.end.isAfter(end);
     }
 
 }
@@ -2210,7 +2220,202 @@ Komplettlösung.
 
 ---
 
-## 10. Merksätze — vollständige Liste
+## 10. Manuelle Schichtzuordnung
+
+### 10.1 Was der Einsatz ist
+
+Ein Einsatz ist **eine Person, eine Rolle, ein Intervall und ein Zustand** — kein Boolean-
+Streifen. Der Zustand ist ein Enum (`PLANNED`, `CANCELLED`), damit abgesagte Zuordnungen
+nicht mit geplanten verwechselt werden.
+
+`ShiftAssignment` ist ein Record: Es gibt keine Identität, die eine Änderung überlebt; eine
+andere Zuordnung ist ein anderer Wert.
+
+### 10.2 Die vier harten Regeln
+
+| Regel | Prüfung |
+|---|---|
+| Person existiert | `EmployeeRepository.findById(...)` → `Optional` |
+| Person ist aktiv | `Employee.getStatus() == ACTIVE` |
+| Person ist qualifiziert | `EnumSet.contains(role)` |
+| Person ist verfügbar | vorhandenes Availability-Intervall enthält das Einsatzintervall |
+| Keine Überschneidung pro Person | `TimeInterval.overlaps(...)` gegen bestehende `PLANNED`-Zuordnungen |
+
+**Merksatz 17:** Zwei Qualifikationen machen nicht zwei Personen. Auch bei Rollenwechsel
+darf eine Person nicht zwei überlappende Einsätze haben.
+
+**Merksatz 18:** Abgesagte Zuordnungen zählen nicht als Belegung — sonst blockiert ein
+CANCELLED-Eintrag eine neue Planung.
+
+### 10.3 Warum `contains(TimeInterval)` in `TimeInterval` gehört
+
+Die Verfügbarkeitsprüfung braucht „enthält das gesamte Intervall". Diese Regel ist eine
+Intervall-Regel und darf nicht in der Zuordnung nachgebaut werden. Deshalb hat
+`TimeInterval` jetzt eine zweite `contains`-Überladung (neben `contains(Instant)`).
+
+**Merksatz 19:** Wenn eine Prüfung fachlich zu einem Typ gehört, implementiere sie am Typ —
+nicht in jeder aufrufenden Klasse erneut.
+
+### 10.4 Vollständige Produktionsdateien
+
+
+```java
+package de.shiftfair.planning;
+
+/** Zustand einer geplanten Schichtzuordnung — kein Boolean-Streifen. */
+public enum AssignmentStatus {
+    PLANNED,
+    CANCELLED
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.planning;
+
+import java.util.UUID;
+
+import de.shiftfair.employee.Qualification;
+import de.shiftfair.time.TimeInterval;
+
+/** Geplante Zuordnung: eine Person, eine Rolle, ein Intervall, ein Zustand. */
+public record ShiftAssignment(UUID employeeId,
+                              Qualification role,
+                              TimeInterval interval,
+                              AssignmentStatus status) {
+
+    public ShiftAssignment {
+        if (employeeId == null || role == null || interval == null || status == null) {
+            throw new IllegalArgumentException("all components must not be null");
+        }
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.planning;
+
+import java.util.List;
+
+import de.shiftfair.employee.Employee;
+import de.shiftfair.employee.EmployeeRepository;
+import de.shiftfair.employee.EmploymentStatus;
+
+/** Prüft die harten Regeln einer manuellen Zuordnung. */
+public class AssignmentValidator {
+
+    public void validate(ShiftAssignment assignment,
+                         EmployeeRepository employees,
+                         AvailabilityRegistry availability,
+                         List<ShiftAssignment> existing) {
+        if (assignment == null || employees == null || availability == null || existing == null) {
+            throw new IllegalArgumentException("all inputs must not be null");
+        }
+
+        Employee employee = employees.findById(assignment.employeeId())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "unknown employee: " + assignment.employeeId()));
+
+        if (employee.getStatus() != EmploymentStatus.ACTIVE) {
+            throw new IllegalArgumentException("employee is inactive: " + assignment.employeeId());
+        }
+        if (!employee.getQualifications().contains(assignment.role())) {
+            throw new IllegalArgumentException(
+                    "employee not qualified for " + assignment.role());
+        }
+        if (availability.findByEmployee(assignment.employeeId()).stream()
+                .noneMatch(a -> a.interval().contains(assignment.interval()))) {
+            throw new IllegalArgumentException("assignment outside availability");
+        }
+        for (ShiftAssignment current : existing) {
+            if (current.status() == AssignmentStatus.PLANNED
+                    && current.employeeId().equals(assignment.employeeId())
+                    && current.interval().overlaps(assignment.interval())) {
+                throw new IllegalArgumentException(
+                        "overlapping assignment for employee " + assignment.employeeId());
+            }
+        }
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.planning;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+
+import de.shiftfair.employee.EmployeeRepository;
+
+/** In-memory Bestand manueller Schichtzuordnungen. */
+public class AssignmentRegistry {
+
+    private final EmployeeRepository employees;
+    private final AvailabilityRegistry availability;
+    private final AssignmentValidator validator;
+    private final List<ShiftAssignment> assignments = new ArrayList<>();
+
+    public AssignmentRegistry(EmployeeRepository employees, AvailabilityRegistry availability) {
+        if (employees == null || availability == null) {
+            throw new IllegalArgumentException("employees and availability must not be null");
+        }
+        this.employees = employees;
+        this.availability = availability;
+        this.validator = new AssignmentValidator();
+    }
+
+    public void add(ShiftAssignment assignment) {
+        validator.validate(assignment, employees, availability, List.copyOf(assignments));
+        assignments.add(assignment);
+    }
+
+    public List<ShiftAssignment> findByEmployee(UUID employeeId) {
+        if (employeeId == null) {
+            throw new IllegalArgumentException("employeeId must not be null");
+        }
+        return assignments.stream()
+                .filter(a -> a.employeeId().equals(employeeId))
+                .sorted(Comparator.comparing((ShiftAssignment a) -> a.interval().start()))
+                .toList();
+    }
+
+    public List<ShiftAssignment> findAll() {
+        return assignments.stream()
+                .sorted(Comparator.comparing((ShiftAssignment a) -> a.employeeId())
+                        .thenComparing(a -> a.interval().start()))
+                .toList();
+    }
+}
+```
+
+
+
+
+
+### 10.5 Tests als Verhalten
+
+Der vollständige Test `AssignmentRegistryTest` steht in Anhang A.3. Er deckt ab: gültige
+Zuordnung, fehlende Qualifikation, inaktiver Mitarbeiter, unbekannte ID, außerhalb der
+Verfügbarkeit, überlappende Einsätze derselben Person, angrenzende Einsätze, zwei Personen
+zur gleichen Zeit, abgesagte Zuordnung, unveränderliche Ausgaben und null-Eingaben.
+
+
+---
+
+## 11. Merksätze — vollständige Liste
 
 | Nr. | Merksatz |
 |---|---|
@@ -2230,6 +2435,9 @@ Komplettlösung.
 | 14 | Test ohne eigenen Erwartungswert = Kommentar mit `assertTrue`. |
 | 15 | Auch Testdaten müssen die Invariante erfüllen. |
 | 16 | Kein Grün, kein Merge; kein Push ohne Freigabe. |
+| 17 | Zwei Qualifikationen machen nicht zwei Personen. |
+| 18 | Abgesagte Zuordnungen zählen nicht als Belegung. |
+| 19 | Intervall-Regeln gehören an den Typ, nicht in jede aufrufende Klasse. |
 
 
 ---
@@ -2523,9 +2731,13 @@ package de.shiftfair.time;
 import static de.shiftfair.time.TimeIntervalTestData.T10;
 import static de.shiftfair.time.TimeIntervalTestData.T11;
 import static de.shiftfair.time.TimeIntervalTestData.T12;
+import static de.shiftfair.time.TimeIntervalTestData.T13;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Instant;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -2556,7 +2768,25 @@ class TimeIntervalContainsTest {
     @DisplayName("null als Zeitpunkt wird abgelehnt")
     void nullInstantIsRejected() {
         TimeInterval interval = new TimeInterval(T10, T12);
-        assertThrows(IllegalArgumentException.class, () -> interval.contains(null));
+        assertThrows(IllegalArgumentException.class, () -> interval.contains((Instant) null));
+    }
+
+    @Test
+    @DisplayName("ein Intervall liegt vollständig im anderen")
+    void containedIntervalIsDetected() {
+        TimeInterval outer = new TimeInterval(T10, T12);
+        assertAll(
+                () -> assertTrue(outer.contains(new TimeInterval(T10, T12))),
+                () -> assertTrue(outer.contains(new TimeInterval(T10, T11))),
+                () -> assertFalse(outer.contains(new TimeInterval(T11, T13)))
+        );
+    }
+
+    @Test
+    @DisplayName("null als Intervall wird abgelehnt")
+    void nullIntervalIsRejected() {
+        TimeInterval interval = new TimeInterval(T10, T12);
+        assertThrows(IllegalArgumentException.class, () -> interval.contains((TimeInterval) null));
     }
 }
 ```
@@ -2937,6 +3167,257 @@ final class PlanningTestData {
     static final UUID BERTI = UUID.fromString("00000000-0000-0000-0000-000000000002");
 
     private PlanningTestData() {
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.planning;
+
+import static de.shiftfair.planning.AssignmentTestData.ANNA;
+import static de.shiftfair.planning.AssignmentTestData.SHIFT;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import de.shiftfair.employee.Qualification;
+
+@DisplayName("Schichtzuordnung – Wert")
+class ShiftAssignmentTest {
+
+    @Test
+    @DisplayName("alle Komponenten müssen gesetzt sein")
+    void allComponentsMustBePresent() {
+        assertAll(
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ShiftAssignment(null, Qualification.SERVICE, SHIFT,
+                                AssignmentStatus.PLANNED)),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ShiftAssignment(ANNA, null, SHIFT, AssignmentStatus.PLANNED)),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ShiftAssignment(ANNA, Qualification.SERVICE, null,
+                                AssignmentStatus.PLANNED)),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ShiftAssignment(ANNA, Qualification.SERVICE, SHIFT, null))
+        );
+    }
+
+    @Test
+    @DisplayName("Gleichheit hängt an allen vier Komponenten")
+    void equalityUsesAllComponents() {
+        ShiftAssignment a = new ShiftAssignment(ANNA, Qualification.SERVICE, SHIFT,
+                AssignmentStatus.PLANNED);
+        ShiftAssignment b = new ShiftAssignment(ANNA, Qualification.SERVICE, SHIFT,
+                AssignmentStatus.PLANNED);
+        assertEquals(a, b);
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.planning;
+
+import static de.shiftfair.planning.AssignmentTestData.ANNA;
+import static de.shiftfair.planning.AssignmentTestData.AVAILABILITY;
+import static de.shiftfair.planning.AssignmentTestData.BERTI;
+import static de.shiftfair.planning.AssignmentTestData.INACTIVE;
+import static de.shiftfair.planning.AssignmentTestData.SHIFT;
+import static de.shiftfair.planning.AssignmentTestData.T11;
+import static de.shiftfair.planning.AssignmentTestData.T12;
+import static de.shiftfair.planning.AssignmentTestData.T13;
+import static de.shiftfair.planning.AssignmentTestData.T14;
+import static de.shiftfair.planning.AssignmentTestData.UNKNOWN;
+import static de.shiftfair.planning.AssignmentTestData.assignment;
+import static de.shiftfair.planning.AssignmentTestData.employee;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import de.shiftfair.employee.EmployeeRepository;
+import de.shiftfair.employee.InMemoryEmployeeRepository;
+import de.shiftfair.employee.Qualification;
+import de.shiftfair.time.TimeInterval;
+
+@DisplayName("Manuelle Schichtzuordnung")
+class AssignmentRegistryTest {
+
+    private EmployeeRepository employees;
+    private AvailabilityRegistry availability;
+    private AssignmentRegistry registry;
+
+    @BeforeEach
+    void setUp() {
+        employees = new InMemoryEmployeeRepository();
+        availability = new AvailabilityRegistry();
+        registry = new AssignmentRegistry(employees, availability);
+
+        employees.save(employee(ANNA, true, Qualification.SERVICE, Qualification.BAR));
+        employees.save(employee(BERTI, true, Qualification.SERVICE));
+        availability.add(new Availability(ANNA, AVAILABILITY));
+        availability.add(new Availability(BERTI, AVAILABILITY));
+    }
+
+    @Test
+    @DisplayName("gültige Zuordnung wird angenommen")
+    void validAssignmentIsAccepted() {
+        ShiftAssignment assignment = assignment(ANNA, Qualification.SERVICE, SHIFT);
+        registry.add(assignment);
+        assertEquals(List.of(assignment), registry.findByEmployee(ANNA));
+    }
+
+    @Test
+    @DisplayName("fehlende Qualifikation wird abgelehnt")
+    void missingQualificationIsRejected() {
+        ShiftAssignment assignment = assignment(ANNA, Qualification.KITCHEN, SHIFT);
+        assertThrows(IllegalArgumentException.class, () -> registry.add(assignment));
+    }
+
+    @Test
+    @DisplayName("inaktiver Mitarbeiter wird abgelehnt")
+    void inactiveEmployeeIsRejected() {
+        employees.save(employee(INACTIVE, false, Qualification.SERVICE));
+        availability.add(new Availability(INACTIVE, AVAILABILITY));
+        ShiftAssignment assignment = assignment(INACTIVE, Qualification.SERVICE, SHIFT);
+        assertThrows(IllegalArgumentException.class, () -> registry.add(assignment));
+    }
+
+    @Test
+    @DisplayName("unbekannter Mitarbeiter wird abgelehnt")
+    void unknownEmployeeIsRejected() {
+        ShiftAssignment assignment = assignment(UNKNOWN, Qualification.SERVICE, SHIFT);
+        assertThrows(IllegalArgumentException.class, () -> registry.add(assignment));
+    }
+
+    @Test
+    @DisplayName("Zuordnung außerhalb der Verfügbarkeit wird abgelehnt")
+    void assignmentOutsideAvailabilityIsRejected() {
+        ShiftAssignment assignment = assignment(ANNA, Qualification.SERVICE,
+                new TimeInterval(T13, T14));
+        assertThrows(IllegalArgumentException.class, () -> registry.add(assignment));
+    }
+
+    @Test
+    @DisplayName("überlappende Einsätze derselben Person werden abgelehnt")
+    void overlappingAssignmentsAreRejected() {
+        registry.add(assignment(ANNA, Qualification.SERVICE, SHIFT));
+        ShiftAssignment overlapping = assignment(ANNA, Qualification.BAR,
+                new TimeInterval(T11, T13));
+        assertThrows(IllegalArgumentException.class, () -> registry.add(overlapping));
+    }
+
+    @Test
+    @DisplayName("angrenzende Einsätze sind erlaubt")
+    void adjacentAssignmentsAreAllowed() {
+        registry.add(assignment(ANNA, Qualification.SERVICE, SHIFT));
+        registry.add(assignment(ANNA, Qualification.BAR, new TimeInterval(T12, T13)));
+        assertEquals(2, registry.findByEmployee(ANNA).size());
+    }
+
+    @Test
+    @DisplayName("zwei Personen zur gleichen Zeit sind erlaubt")
+    void sameTimeForDifferentEmployeesIsAllowed() {
+        registry.add(assignment(ANNA, Qualification.SERVICE, SHIFT));
+        registry.add(assignment(BERTI, Qualification.SERVICE, SHIFT));
+        assertEquals(2, registry.findAll().size());
+    }
+
+    @Test
+    @DisplayName("abgesagte Zuordnung blockiert nicht")
+    void cancelledAssignmentDoesNotBlock() {
+        registry.add(new ShiftAssignment(ANNA, Qualification.SERVICE, SHIFT,
+                AssignmentStatus.CANCELLED));
+        registry.add(assignment(ANNA, Qualification.SERVICE, new TimeInterval(T11, T13)));
+        assertEquals(2, registry.findByEmployee(ANNA).size());
+    }
+
+    @Test
+    @DisplayName("Ausgaben sind unveränderlich und null wird abgelehnt")
+    void outputsAreUnmodifiableAndNullIsRejected() {
+        registry.add(assignment(ANNA, Qualification.SERVICE, SHIFT));
+        assertAll(
+                () -> assertTrue(registry.findByEmployee(BERTI).isEmpty()),
+                () -> assertThrows(UnsupportedOperationException.class,
+                        () -> registry.findAll().clear()),
+                () -> assertThrows(IllegalArgumentException.class, () -> registry.add(null)),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> registry.findByEmployee(null))
+        );
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.planning;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+import de.shiftfair.employee.Employee;
+import de.shiftfair.employee.EmploymentModel;
+import de.shiftfair.employee.EmploymentStatus;
+import de.shiftfair.employee.Qualification;
+import de.shiftfair.time.TimeInterval;
+
+final class AssignmentTestData {
+
+    static final UUID ANNA = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    static final UUID BERTI = UUID.fromString("00000000-0000-0000-0000-000000000002");
+    static final UUID UNKNOWN = UUID.fromString("00000000-0000-0000-0000-000000000009");
+    static final UUID INACTIVE = UUID.fromString("00000000-0000-0000-0000-000000000008");
+
+    static final Instant T10 = Instant.parse("2026-12-07T10:00:00Z");
+    static final Instant T11 = Instant.parse("2026-12-07T11:00:00Z");
+    static final Instant T12 = Instant.parse("2026-12-07T12:00:00Z");
+    static final Instant T13 = Instant.parse("2026-12-07T13:00:00Z");
+    static final Instant T14 = Instant.parse("2026-12-07T14:00:00Z");
+
+    static final TimeInterval AVAILABILITY = new TimeInterval(T10, T13);
+    static final TimeInterval SHIFT = new TimeInterval(T10, T12);
+
+    private AssignmentTestData() {
+    }
+
+    static Employee employee(UUID id, boolean active, Qualification... qualifications) {
+        return Employee.builder()
+                .id(id)
+                .firstName("Anna")
+                .lastName("Müller")
+                .employmentModel(EmploymentModel.FULL_TIME)
+                .qualifications(List.of(qualifications))
+                .hourlyWage(new BigDecimal("15.00"))
+                .weeklyContractTime(Duration.ofHours(40))
+                .tipEntitled(true)
+                .status(active ? EmploymentStatus.ACTIVE : EmploymentStatus.INACTIVE)
+                .build();
+    }
+
+    static ShiftAssignment assignment(UUID employeeId, Qualification role, TimeInterval interval) {
+        return new ShiftAssignment(employeeId, role, interval, AssignmentStatus.PLANNED);
     }
 }
 ```
