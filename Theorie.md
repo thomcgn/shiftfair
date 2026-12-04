@@ -45,6 +45,7 @@ Jeder Eintrag hat dieselbe Form:
 | Ortszeit und DST | [#rückblick-ortszeit-und-dst](#rückblick-ortszeit-und-dst) |
 | Bedeutung von Überlappung | [#bedeutung-von-überlappung](#bedeutung-von-überlappung) |
 | Verfügbarkeit und Bedarf | [#rückblick-verfügbarkeit-und-bedarf](#rückblick-verfügbarkeit-und-bedarf) |
+| Rückblick: Bedarfsermittlung | [#rückblick-bedarmsermittlung](#rückblick-bedarmsermittlung) |
 
 ---
 
@@ -1514,3 +1515,93 @@ geschrieben — nie als Zahl 24 (Merksatz 18).
 
 **Schlagwörter:** `derived view`, `EnumMap`, `availability`, `demand`, `headcount`,
 `defensive copy`, `TimeInterval`, `DRY`.
+
+---
+
+## Rückblick: Bedarfsermittlung
+
+### 1. Lernziel
+
+Nach diesem Abschnitt kannst du erklären, wie aus Location, Öffnungszeiten, Betriebstagen
+und optionalem Ticketverkauf ein `ShiftDemand` entsteht — und warum diese Kette eine
+Prognose bleibt, die niemals in die Abrechnung darf.
+
+### 2. Grundbegriff: Fakt, Prognose, Ableitung
+
+| Ebene | Beispiel | Charakter |
+|---|---|---|
+| **Fakt** | Kapazität 120, Küche vorhanden, Öffnungszeiten | dauerhaft gegeben |
+| **Tages-Tatsache** | am 7.12. ist Konzert, 120 Tickets verkauft | gebunden an ein Datum |
+| **Prognose** | 108 erwartete Gäste nach 10 % No-Show | Schätzung, kein Ist |
+| **Ableitung** | SERVICE 4, KÜCHE 2 für das Intervall | Ergebnis einer Regel |
+
+**Beispiel außerhalb der Gastronomie.** Ein Veranstalter verkauft 120 Tickets. Die Feuerwehr
+rechnet mit einer No-Show-Quote und plant Deshalb weniger Personal. Ob tatsächlich 120 oder
+80 Leute kamen, weiß man erst nach dem Abend — und genau diese Ungewissheit ist der Grund,
+warum Prognose und Abrechnung getrennt bleiben.
+
+### 3. Zwei Korrekturen am ursprünglichen Entwurf
+
+**Kapazität kommt nicht aus dem Betriebstyp.** „Restaurant = 80 Plätze" wäre eine
+willkürliche Regel. Der Typ bestimmt den **Rollenmix** (KÜCHE ja/nein, BAR-Anteil), die
+Kapazität ist ein eigenes, gegebenes Feld der Location.
+
+**„Konzert heute" gehört nicht an die Location.** Die Location hat `liveMusicPossible` als
+dauerhaftes Merkmal. Ob an einem konkreten Datum ein Event stattfindet, ist eine
+**Tages-Tatsache** mit eigenem Datum, eigenen Ticketzahlen und eigenem Eintrittsmodus. Würde
+man das auf die Location schreiben, überschriebe man bei jedem Event den vorherigen Wert.
+
+### 4. Die Ableitungskette
+
+```
+Location (Typ, Kapazität, Küche, Zone)
+  + Öffnungszeiten (Wochentag, Start, Ende)
+  + Betriebstage (explizite Daten)
+  + optional Event (Datum, Tickets, freier Eintritt)
+        ↓  AttendanceForecast (No-Show-Regel)
+        ↓  StaffingPolicy (Rollenmix-Regel)
+ShiftDemand (Intervall, Rolle, Anzahl)
+```
+
+Beide Regeln sind **Interfaces** und damit austauschbar. `NoShowForecast(10)` liefert aus
+120 Tickets 108 Gäste; `SimpleStaffingPolicy` daraus SERVICE 4 und KÜCHE 2. Bei 0 % No-Show
+wären es KÜCHE 3 — die Regel wirkt sichtbar.
+
+### 5. Explizite Fehlerbehandlung
+
+- Mehr verkaufte Tickets als Plätze → **Ablehnung**, nicht still auf Kapazität kappen.
+- Freier Eintritt mit Ticketzahl > 0 → Ablehnung (widersprüchliche Eingabe).
+- Öffnungszeit in der Sommerzeitlücke → Ablehnung durch `TimeInterval.of`.
+- Kein Öffnungsfenster am Tag → leerer Bedarf, kein Fehler.
+- Zwei Events an einem Datum → Ablehnung; sonst wäre die Auswahl zufällig.
+
+### 6. Nachweis
+
+`./mvnw clean verify` → **86 Tests, 0 Failures, 0 Skipped, BUILD SUCCESS**. Neue Testklassen:
+`LocationTest`, `OpeningHoursTest`, `EventTest`, `NoShowForecastTest`, `DemandDerivationTest`.
+
+> **Merksatz 26:** Kapazität ist ein **gegebener** Wert, der Betriebstyp ein **beeinflussender**
+> Wert. Aus dem Typ eine Platzzahl abzuleiten wäre eine versteckte Beispielregel.
+
+> **Merksatz 27:** Eine Prognose ist ein Planungsinput, kein Abrechnungsinput. Ticketzahlen
+> und No-Show-Quoten dürfen nie die Trinkgeldverteilung bestimmen — dort zählen
+> freigegebene Ist-Zeiten.
+
+### 7. Repetitionsfrage
+
+**Frage:** Warum gehört `ticketsSold` nicht in die `Location`, sondern in ein `Event` mit Datum?
+
+**Antwort:** Weil die Location dauerhaft ist und Tickets pro Veranstaltung wechseln. Würde man
+sie auf der Location speichern, überschriebe das nächste Konzert den vorherigen Wert, und
+vergangene Planungen wären nicht mehr reproduzierbar (Merksatz 26 sinngemäß).
+
+### 8. Regeln für die Zukunft
+
+1. Gegebene Werte, Tages-Tatsachen, Prognosen und Ableitungen getrennt modellieren.
+2. Kapazität nie aus dem Betriebstyp erraten.
+3. Event-Daten immer an ein Datum binden.
+4. Widersprüchliche Eingaben ablehnen statt korrigieren.
+5. Bedarfsregeln als austauschbare Strategien halten und die Regelversion dokumentieren.
+
+**Schlagwörter:** `venue type`, `capacity`, `opening hours`, `event`, `attendance forecast`,
+`no-show`, `staffing policy`, `derived demand`.
