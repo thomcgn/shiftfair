@@ -77,4 +77,13 @@ public record TimeInterval(Instant start, Instant end) {
         return !instant.isBefore(start) && instant.isBefore(end);
     }
 
+    /** Ob ein anderes Intervall vollständig in diesem liegt — inklusive der Grenzen. */
+    public boolean contains(TimeInterval other) {
+        if (other == null) {
+            throw new IllegalArgumentException("TimeInterval cannot be null.");
+        }
+
+        return !other.start.isBefore(start) && !other.end.isAfter(end);
+    }
+
 }
