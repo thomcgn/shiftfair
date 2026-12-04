@@ -8,6 +8,15 @@ Zusätzlich gilt ab 2026-12-01: Sagst du **„los"**, ergänze ich hier automati
 Regel du künftig beachtest. Der Rückblick ist Teil der freigegebenen Änderung, kein
 zusätzlicher Schritt.
 
+Review-Kommentare: Auf Wunsch schreibe ich Findings als `// REVIEW [...]` direkt an die
+betroffenen Zeilen der Datei. Die zugehörigen Tests werden angelegt, die Produktionslogik
+bleibt aber unverändert, bis du die Korrektur freigibst.
+
+Nach **jeder Abnahme** gilt verbindlich: zuerst die Minor-Findings beheben, dann Git-Commit
+und Push auf `origin/main`, danach die GitHub-Issues aktualisieren (abgeschlossenes Ticket
+auf `status:DONE`, das nächste auf `status:IN_PROGRESS`). Das gilt ab 2026-12-04 für alle
+folgenden Tickets.
+
 Jeder Eintrag hat dieselbe Form:
 
 1. **Wann** — in welchem fachlichen Problem taucht das Konzept auf?
@@ -32,6 +41,9 @@ Jeder Eintrag hat dieselbe Form:
 | Referenzleak bei veränderbaren Entitäten | [#referenzleak-bei-veränderbaren-entitäten](#referenzleak-bei-veränderbaren-entitäten) |
 | Rückblick: Kopien an allen Pfaden | [#rückblick-kopien-an-allen-ausgabepfaden](#rückblick-kopien-an-allen-ausgabepfaden) |
 | Rückblick: Insert vs. Update | [#rückblick-insert-vs-update](#rückblick-insert-vs-update) |
+| Halboffene Grenzen | [#halboffene-grenzen-inklusiv-unten-exklusiv-oben](#halboffene-grenzen-inklusiv-unten-exklusiv-oben) |
+| Ortszeit und DST | [#rückblick-ortszeit-und-dst](#rückblick-ortszeit-und-dst) |
+| Bedeutung von Überlappung | [#bedeutung-von-überlappung](#bedeutung-von-überlappung) |
 
 ---
 
@@ -1110,3 +1122,298 @@ mehr fachlich unterscheidbar (Merksatz 16).
 
 **Schlagwörter:** `insert vs update`, `upsert`, `precondition`, `defensive copy`,
 `Optional.empty`, `explicit error`, `idempotency`.
+
+---
+
+## Halboffene Grenzen: inklusiv unten, exklusiv oben
+
+### 1. Lernziel
+
+Nach diesem Abschnitt kannst du die Regel `[start, end)` sicher anwenden und die beiden
+klassischen Fehler erklären: eine geschlossene Überlappungsformel und eine doppelt
+negierte Membership-Prüfung.
+
+### 2. Grundbegriff
+
+Ein halboffenen Intervall `[start, end)` enthält:
+
+- den `start` — die untere Grenze ist **inklusiv**;
+- aber **nicht** den `end` — die obere Grenze ist **exklusiv**.
+
+In Worten:
+
+```
+x ∈ [start, end)  ⇔  x >= start  UND  x < end
+```
+
+**Beispiel außerhalb der Gastronomie.** Ein Fahrplan sagt „Schicht von 10:00 bis 12:00".
+Um 12:00 geht die Person bereits; die nächste beginnt um 12:00. Beide gleichzeitig am
+Arbeitsplatz wären eine Doppelbesetzung — genau deshalb zählt 12:00 nicht mehr zur ersten
+Schicht.
+
+### 3. Die zwei Fehler im konkreten Code
+
+**Fehler 1 — `overlaps()` war geschlossen.**
+
+Die alte Formel war:
+
+```
+end >= other.start  UND  start <= other.end
+```
+
+Bei `[10,12)` und `[12,13)` ist `end == other.start` → die Formel meldet Überlappung.
+Die korrekte halboffene Regel lautet:
+
+```
+start < other.end  UND  other.start < end
+```
+
+Nur **streng** kleiner — Gleichheit bedeutet bloßes Angrenzen.
+
+**Fehler 2 — `contains()` hatte zwei `!isBefore`.**
+
+Die fehlerhafte Bedingung war `instant >= start && instant >= end`. Für `[10,12)` ist damit
+nur `>= 12` enthalten — genau umgekehrt. Die korrekte Bedingung ist:
+
+```
+instant >= start  UND  instant < end
+```
+
+Merke: Die untere Grenze wird mit `!isBefore(start)` geprüft, die obere mit
+`isBefore(end)` — **ohne** Ausrufungszeichen. Wer beide negiert, erhält „ab dem Ende".
+
+### 4. Nachweis
+
+Die vier zuvor roten Tests sind jetzt grün:
+
+| Test | vorher | jetzt |
+|---|---|---|
+| `adjacentIntervalsDoNotOverlap` | `false` erwartet, `true` geliefert | grün |
+| `startIsIncluded` | `true` erwartet, `false` geliefert | grün |
+| `middleIsIncluded` | `true` erwartet, `false` geliefert | grün |
+| `endIsExcluded` | `false` erwartet, `true` geliefert | grün |
+
+`./mvnw clean verify`: **51 Tests, 0 Failures, 2 Skipped, BUILD SUCCESS**. Die zwei
+Skipped sind die DST-Platzhalter — ein eigenes, noch offenes Thema.
+
+> **Merksatz 18:** In `[start, end)` ist die untere Grenze drin und die obere draußen.
+> Jede Formel, die `<= end` oder `end >= ...` benutzt, ist für halboffene Intervalle falsch.
+
+> **Merksatz 19:** Zwei `<` prüfen, ob sie sich **berühren**; ein `<` und ein `>=` prüfen,
+> ob ein Punkt **drin** ist. Verwechsle die beiden Fragen nicht.
+
+### 5. Repetitionsfrage
+
+**Frage:** Warum überlappen `[10:00, 12:00)` und `[12:00, 13:00)` nicht, obwohl sie sich
+bei 12:00 „berühren"?
+
+**Antwort:** Weil 12:00 nicht mehr im ersten Intervall liegt. Das erste endet *exklusiv*
+um 12:00, das zweite beginnt *inklusiv* um 12:00 — es gibt keinen gemeinsamen Zeitpunkt
+(Merksatz 18).
+
+### 6. Regeln für die Zukunft
+
+1. Bei jeder neuen Intervallmethode zuerst hinschreiben: `[start, end)`.
+2. Oben nie `<=` oder `!isBefore`, unten nie `<` verwenden.
+3. Überlappung mit zwei **strikten** `<` prüfen.
+4. Für Angrenzung einen eigenen Test haben — dieser Fall ist der häufigste Fehler.
+5. `contains(end)` immer explizit testen; er ist der Grenzfall, der am leichtesten
+   übersehen wird.
+
+**Schlagwörter:** `half-open interval`, `inclusive lower bound`, `exclusive upper bound`,
+`overlap`, `contains`, `Instant`, `boundary test`.
+
+---
+
+## Rückblick: Ortszeit und DST
+
+### 1. Lernziel
+
+Nach diesem Abschnitt kannst du erklären, warum die Umrechnung von Ortszeit nach `Instant`
+eine eigene, validierende Schicht braucht, und wie Lücken und doppelte Zeiten explizit
+behandelt werden.
+
+### 2. Grundbegriff: Drei Fälle pro lokaler Zeit
+
+`ZoneRules.getValidOffsets(localDateTime)` liefert für eine lokale Zeit in einer Zone genau
+eine von drei Mengen:
+
+| Anzahl Offset | Bedeutung | Verhalten im Projekt |
+|---|---|---|
+| 0 | **Sommerzeitlücke** — die Uhrzeit existiert nicht | ablehnen |
+| 1 | eindeutige Zeit | Offset übernehmen |
+| 2 | **doppelte Zeit** — die Uhrzeit kommt zweimal vor | explizite Auflösung verlangen |
+
+**Beispiel außerhalb der Gastronomie.** Bei der Uhrumstellung gibt es eine Minute, die es
+nicht gibt, und eine Stunde, die zweimal kommt. Wer „einfach weiterzählt", landet entweder
+in der falschen Minute oder bucht die Schicht einmal zu oft.
+
+### 3. Warum der Record nur `Instant` speichert
+
+`Instant` ist eindeutig und ideal für Dauer und Vergleich. Aber: Sobald man eine lokale Zeit
+in einen `Instant` umgerechnet hat, ist die Information „diese Zeit war doppelt" **weg**.
+Deshalb gehört die Prüfung **vor** den Record.
+
+Die Struktur ist jetzt:
+
+```
+LocalDateTime + ZoneId + Auflösungsregel
+        ↓  validieren und auflösen
+Instant start / Instant end
+        ↓
+TimeInterval (unveränderlicher Record)
+```
+
+Das Record selbst bleibt schlank; die Erzeugungsfunktion `of(...)` trägt die fachliche
+Verantwortung für DST.
+
+### 4. Die drei Auflösungsregeln
+
+`AmbiguousResolution` ist ein Enum mit drei Werten:
+
+- `REJECT` — doppelte Zeit wird abgelehnt (die strengste und oft richtige Wahl).
+- `EARLIER` — der Offset **vor** der Umstellung wird gewählt.
+- `LATER` — der Offset **nach** der Umstellung wird gewählt.
+
+Lücken werden **immer** abgelehnt — es gibt keinen vernünftigen „früher/später"-Offset für
+eine Zeit, die nicht existiert.
+
+### 5. Konkrete Fälle
+
+| Eingabe | Zone | Ergebnis |
+|---|---|---|
+| `2026-03-29T02:30` | Europe/Berlin | Ablehnung — existiert nicht |
+| `2026-10-25T02:30`, `REJECT` | Europe/Berlin | Ablehnung — doppelt |
+| `2026-10-25T02:30`, `EARLIER` | Europe/Berlin | `2026-10-25T00:30Z` (+02:00) |
+| `2026-10-25T02:30`, `LATER` | Europe/Berlin | `2026-10-25T01:30Z` (+01:00) |
+| `2026-12-07T10:00` | Europe/Berlin | `2026-12-07T09:00Z` (+01:00), Dauer 2 h |
+
+Die beiden aufgelösten Instants sind eine Stunde auseinander — genau der Unterschied, der
+bei einer doppelten Ortszeit existiert.
+
+### 6. Nachweis
+
+Die vier DST-Tests sind aktiv und grün; `./mvnw clean verify` → **53 Tests, 0 Failures,
+0 Skipped, BUILD SUCCESS**. Es gibt keine übersprungenen Tests mehr.
+
+> **Merksatz 20:** `Instant` ist eindeutig, aber „dummen" — er weiß nicht, ob seine lokale
+> Quelle doppelt oder nicht existent war. Validiere **vor** der Umrechnung.
+
+> **Merksatz 21:** `ZonedDateTime.of(...)` verschiebt Lücken stillschweigend nach vorn und
+> wählt bei doppelten Zeiten den früheren Offset. Das ist genau das, was der Vertrag
+> verbietet: keine stillschweigende Interpretation.
+
+### 7. Repetitionsfrage
+
+**Frage:** Warum reicht `ZonedDateTime.of(2026, 3, 29, 2, 30, 0, 0, BERLIN)` nicht?
+
+**Antwort:** Weil diese Methode die nicht existente Zeit automatisch auf 03:30 verschiebt.
+Der Aufrufer merkt nicht, dass seine Eingabe ungültig war. Wir wollen dagegen eine
+explizite Ablehnung — deshalb `getValidOffsets(...)` und eigenes Prüfen (Merksatz 21).
+
+### 8. Regeln für die Zukunft
+
+1. Lokale Zeiten nie direkt in `Instant` umrechnen, ohne `getValidOffsets` zu prüfen.
+2. Lücken immer ablehnen; doppelte Zeiten nur mit expliziter Regel auflösen.
+3. Auflösung im Methodennamen oder Enum sichtbar machen — nie ein verstecktes Default.
+4. Datum und Zone immer explizit angeben; „irgendwo 02:30" gibt es nicht.
+5. Die gewählte Regel mit den konkreten Instant-Werten testen, nicht nur „es gibt keine
+   Exception".
+
+**Schlagwörter:** `ZoneRules`, `getValidOffsets`, `DST gap`, `ambiguous time`,
+`ZonedDateTime`, `Instant`, `explicit resolution`.
+
+---
+
+## Bedeutung von Überlappung
+
+### 1. Lernziel
+
+Nach diesem Abschnitt kannst du erklären, warum dieselbe Überlappungsaussage in einem Fall
+ein Fehler und im anderen Fall die gewünschte Besetzung ist — und woran man das entscheidet.
+
+### 2. Grundbegriff: Prädikat versus Regel
+
+`TimeInterval.overlaps(...)` beantwortet nur eine Frage:
+
+> Haben diese beiden Zeitmengen mindestens einen gemeinsamen Zeitpunkt?
+
+Das ist ein **Prädikat**, kein Verbot. Ob das Ergebnis „ja" gut oder schlecht ist, entscheidet
+die **fachliche Beziehung** zwischen den beiden Dingen, die man vergleicht.
+
+**Beispiel außerhalb der Gastronomie.** Drei Kellner stehen gleichzeitig im Service — das
+ist die Besetzung. Drei Kellner stehen gleichzeitig an demselben Platz — das ist ein Fehler.
+Die Uhrzeiten sind identisch; der Unterschied liegt darin, ob die Personen verschiedene
+Arbeitsplätze haben.
+
+### 3. Die entscheidende Frage
+
+Vor jeder Verwendung von `overlaps()` steht die Frage:
+
+> Welche beiden Dinge vergleiche ich — und schließen sie sich gegenseitig aus?
+
+| Vergleichspaar | „ja, überlappt" bedeutet | Konsequenz |
+|---|---|---|
+| zwei Einsätze **derselben Person** | gleichzeitig zwei Rollen | Konflikt, ablehnen |
+| Einsatz vs. **Verfügbarkeit** derselben Person | Einsatz außerhalb der Verfügbarkeit | ablehnen |
+| zwei **Pausen** derselben Ist-Schicht | Zeit wird zweimal subtrahiert | ablehnen |
+| Einsätze **verschiedener Personen** | zwei Leute zur gleichen Zeit | **erwünscht**, zählt als Besetzung |
+| Einsätze vs. **Schichtbedarf** | Bedarf wird erfüllt | Anzahl zählen, nicht „überlappt" prüfen |
+
+### 4. Warum 1-n Personen die Prüfung nicht überflüssig macht
+
+Der Schichtbedarf nennt eine **Anzahl pro Rolle**: „18:00–22:00, 3 × SERVICE". Drei
+Mitarbeiter mit demselben Intervall sind genau diese drei. Die Intervalle überlappen
+sich — und das ist korrekt.
+
+Gleichzeitig gilt: Anna darf nicht *zusätzlich* `[20:00, 22:00)` als BAR übernehmen. Bei
+ihr wäre die Überlappung ein Konflikt, weil eine Person nicht zwei Einsätze gleichzeitig
+besetzen kann. Mehrere Qualifikationen machen aus ihr nicht zwei Personen.
+
+Die Regel lautet also nicht „Intervalle dürfen sich nicht überlappen", sondern:
+
+> **Pro Person** dürfen sich Einsätze nicht überlappen. **Über Personen hinweg** ist
+> Überlappung die normale Besetzung.
+
+### 5. Pausen als Sonderfall
+
+Eine Pause `[20:00, 20:30)` liegt zwangsläufig **innerhalb** der Schicht `[18:00, 22:00)`.
+Diese Überlappung ist gewollt — die Pause wird einmal vom Brutto abgezogen. Überlappen
+sich dagegen **zwei Pausen**, würde dieselbe Zeit doppelt subtrahiert. Auch hier entscheidet
+das Paar, nicht das Prädikat.
+
+### 6. Wo das im Projekt hinführt
+
+| Ticket | Verwendung |
+|---|---|
+| SHF-003 | das Prädikat selbst: korrekte halboffene Mathematik |
+| SHF-005 | Qualifikation + Überlappung **pro Person** prüfen |
+| SHF-006 | Pausen innerhalb der Schicht, Pausen untereinander nicht überlappend |
+| SHF-011 | Validator sammelt alle Konflikte nachvollziehbar |
+
+> **Merksatz 22:** Überlappung ist ein **Werkzeug**, kein Verbot. Erst die Frage „welche
+> beiden Dinge vergleiche ich?" entscheidet, ob „ja" ein Fehler oder die Besetzung ist.
+
+> **Merksatz 23:** Die Prüfung gilt **pro Person**. Über verschiedene Personen hinweg ist
+> eine Überlappung die erwartete Abdeckung des Bedarfs.
+
+### 7. Repetitionsfrage
+
+**Frage:** Warum darf der Validator nicht einfach alle überlappenden Einsätze des Tages ablehnen?
+
+**Antwort:** Weil er dann die Besetzung selbst ablehnen würde. Drei Service-Kräfte in
+derselben Schicht überlappen zeitlich, sind aber drei verschiedene Personen und erfüllen
+den Bedarf. Ablehnen darf man nur Überlappungen innerhalb **einer** Person oder zwischen
+einer Person und ihrer Verfügbarkeit (Merksatz 23).
+
+### 8. Regeln für die Zukunft
+
+1. Vor jedem `overlaps()`-Aufruf das Paar benennen.
+2. Bei Einsätzen immer die Person mit in den Vergleich nehmen.
+3. Bedarf über **Anzahl** prüfen, nicht über Überlappung.
+4. Pausen gegen die Schicht und gegen andere Pausen getrennt behandeln.
+5. Einen Test „zwei Personen, gleiche Zeit → gültig" schreiben, damit die Regel nicht
+   versehentlich global angewendet wird.
+
+**Schlagwörter:** `overlap predicate`, `same person`, `coverage`, `headcount`,
+`break validation`, `specification`, `validator`.
