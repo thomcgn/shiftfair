@@ -33,8 +33,9 @@ Stand der Beispiele: 2026-12-04, nach SHF-004A inklusive Mehrfach-Events und Res
 8. [Testmethodik als Spezifikation](#8-testmethodik-als-spezifikation)
 9. [Review, Abnahme und Git-Flow](#9-review-abnahme-und-git-flow)
 10. [Manuelle Schichtzuordnung](#10-manuelle-schichtzuordnung)
-11. [Merksätze — vollständige Liste](#11-merksätze—vollständige-liste)
-12. [Anhang A — Vollständige Testdateien](#anhang-a—vollständige-testdateien)
+11. [Der Validator](#11-der-validator)
+12. [Merksätze — vollständige Liste](#12-merksätze—vollständige-liste)
+13. [Anhang A — Vollständige Testdateien](#anhang-a—vollständige-testdateien)
 
 
 ---
@@ -2415,7 +2416,140 @@ zur gleichen Zeit, abgesagte Zuordnung, unveränderliche Ausgaben und null-Einga
 
 ---
 
-## 11. Merksätze — vollständige Liste
+## 11. Der Validator
+
+### 11.1 Was ein Validator ist
+
+Ein Validator beantwortet genau eine Frage:
+
+> Darf dieser Zustand in die Welt?
+
+Er **prüft**, ändert aber nichts und entscheidet fachlich nichts. Er liefert entweder
+stillschweigend durch oder bricht mit einer **expliziten, fachlichen Fehlermeldung** ab.
+
+**Beispiel außerhalb der Gastronomie.** Die Zutatenkontrolle prüft, ob das Mehl noch gut
+ist. Sie backt nichts, sie ändert nichts — sie sagt nur „weiter" oder wirft die Packung
+mit einem Grund zurück. Genau das leistet `AssignmentValidator` für Schichtzuordnungen.
+
+### 11.2 Warum eigene Klasse statt Logik im Registry
+
+| ohne Validator | mit Validator |
+|---|---|
+| `AssignmentRegistry.add` kennt EmployeeRepository, AvailabilityRegistry, Regeln und Speicherung | Registry speichert, Validator prüft |
+| Regeln sind schwer isoliert testbar | Regeln sind einzeln testbar |
+| SHF-011 müsste die Regeln kopieren | SHF-011 kann denselben Validator komponieren |
+
+Das ist das **Single Responsibility Principle** in Phase 1, ohne Framework.
+
+### 11.3 Die Eingaben
+
+`validate(assignment, employees, availability, existing)` hat vier Parameter:
+
+- `assignment` — der Kandidat.
+- `employees` — um die Person aufzulösen (`Optional<Employee>`).
+- `availability` — um das Zeitfenster zu prüfen.
+- `existing` — damit eine Person nicht zwei Einsätze gleichzeitig bekommt.
+
+`existing` wird von `AssignmentRegistry.add` als `List.copyOf(assignments)` übergeben — eine
+Momentaufnahme. Der Validator bleibt dadurch **rein**: Er liest, mutiert nichts.
+
+### 11.4 Die Prüfreihenfolge
+
+```
+Person vorhanden → aktiv → qualifiziert → verfügbar → keine Überschneidung
+```
+
+Jede Prüfung setzt die vorherige voraus. Das ist kein Zufall:
+
+- Ein unbekannter Mitarbeiter hat keinen Status und keine Qualifikationen — weitere
+  Prüfungen wären sinnlos.
+- Die Qualifikationsprüfung benutzt `EnumSet.contains(...)` — typsicher, keine Strings.
+- Die Verfügbarkeitsprüfung benutzt `TimeInterval.contains(TimeInterval)` — die ganze
+  Schicht muss im Fenster liegen, nicht nur ein Zeitpunkt.
+- Die Überlappungsprüfung sieht nur `PLANNED`. `CANCELLED` belegt niemanden.
+
+**Merksatz 20:** Ein Validator liefert einen **Grund**, kein `false`. Ein Boolean verwirft
+die Information, *warum* etwas abgelehnt wurde.
+
+**Merksatz 21:** Prüfreihenfolge ist fachliche Logik: Erst Identität klären, dann Zustand,
+dann Fähigkeit, dann Zeit, dann Kollision.
+
+### 11.5 Fail-fast versus Konfliktliste
+
+Wir werfen beim **ersten** Fehler (`fail fast`). Das ist für SHF-005 richtig: Eine manuelle
+Zuordnung wird entweder angenommen oder mit einem klaren Grund abgelehnt.
+
+SHF-011 wird anders arbeiten: Ein Dienstplan-Validator soll **alle** Konflikte sammeln,
+damit die Planerin sie in einem Rutsch korrigieren kann. Beides sind Validator-Formen —
+der Unterschied ist die Rückgabe (Exception vs. `List<String>`), nicht das Prinzip.
+
+**Merksatz 22:** `fail fast` und „alle Konflikte sammeln" sind keine Gegensätze, sondern
+zwei Rückgabeformen desselben Prinzips — je nachdem, wer das Ergebnis braucht.
+
+### 11.6 Vollständiger Quelltext
+
+
+```java
+package de.shiftfair.planning;
+
+import java.util.List;
+
+import de.shiftfair.employee.Employee;
+import de.shiftfair.employee.EmployeeRepository;
+import de.shiftfair.employee.EmploymentStatus;
+
+/** Prüft die harten Regeln einer manuellen Zuordnung. */
+public class AssignmentValidator {
+
+    public void validate(ShiftAssignment assignment,
+                         EmployeeRepository employees,
+                         AvailabilityRegistry availability,
+                         List<ShiftAssignment> existing) {
+        if (assignment == null || employees == null || availability == null || existing == null) {
+            throw new IllegalArgumentException("all inputs must not be null");
+        }
+
+        Employee employee = employees.findById(assignment.employeeId())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "unknown employee: " + assignment.employeeId()));
+
+        if (employee.getStatus() != EmploymentStatus.ACTIVE) {
+            throw new IllegalArgumentException("employee is inactive: " + assignment.employeeId());
+        }
+        if (!employee.getQualifications().contains(assignment.role())) {
+            throw new IllegalArgumentException(
+                    "employee not qualified for " + assignment.role());
+        }
+        if (availability.findByEmployee(assignment.employeeId()).stream()
+                .noneMatch(a -> a.interval().contains(assignment.interval()))) {
+            throw new IllegalArgumentException("assignment outside availability");
+        }
+        for (ShiftAssignment current : existing) {
+            if (current.status() == AssignmentStatus.PLANNED
+                    && current.employeeId().equals(assignment.employeeId())
+                    && current.interval().overlaps(assignment.interval())) {
+                throw new IllegalArgumentException(
+                        "overlapping assignment for employee " + assignment.employeeId());
+            }
+        }
+    }
+}
+```
+
+
+### 11.7 Repetitionsfrage
+
+**Frage:** Warum bekommt der Validator die bestehenden Zuordnungen als Parameter, statt
+sie selbst aus dem Registry zu lesen?
+
+**Antwort:** Weil er sonst an das Registry gekoppelt wäre und seinen Zustand nicht mehr
+rein prüfen könnte. Die Momentaufnahme macht ihn unabhängig, testbar und später für
+SHF-011 wiederverwendbar.
+
+
+---
+
+## 12. Merksätze — vollständige Liste
 
 | Nr. | Merksatz |
 |---|---|
@@ -2438,6 +2572,9 @@ zur gleichen Zeit, abgesagte Zuordnung, unveränderliche Ausgaben und null-Einga
 | 17 | Zwei Qualifikationen machen nicht zwei Personen. |
 | 18 | Abgesagte Zuordnungen zählen nicht als Belegung. |
 | 19 | Intervall-Regeln gehören an den Typ, nicht in jede aufrufende Klasse. |
+| 20 | Ein Validator liefert einen Grund, kein `false`. |
+| 21 | Erst Identität, dann Zustand, dann Fähigkeit, dann Zeit, dann Kollision. |
+| 22 | `fail fast` und Konfliktliste sind zwei Rückgabeformen desselben Prinzips. |
 
 
 ---
