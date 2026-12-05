@@ -34,8 +34,9 @@ Stand der Beispiele: 2026-12-04, nach SHF-004A inklusive Mehrfach-Events und Res
 9. [Review, Abnahme und Git-Flow](#9-review-abnahme-und-git-flow)
 10. [Manuelle Schichtzuordnung](#10-manuelle-schichtzuordnung)
 11. [Der Validator](#11-der-validator)
-12. [Merksätze — vollständige Liste](#12-merksätze—vollständige-liste)
-13. [Anhang A — Vollständige Testdateien](#anhang-a—vollständige-testdateien)
+12. [Ist-Schichten und Pausen](#12-ist-schichten-und-pausen)
+13. [Merksätze — vollständige Liste](#13-merksätze—vollständige-liste)
+14. [Anhang A — Vollständige Testdateien](#anhang-a—vollständige-testdateien)
 
 
 ---
@@ -2549,7 +2550,270 @@ SHF-011 wiederverwendbar.
 
 ---
 
-## 12. Merksätze — vollständige Liste
+## 12. Ist-Schichten und Pausen
+
+### 12.1 Plan ist nicht Ist
+
+Der Dienstplan sagt, was **vorgesehen** war. Die Ist-Schicht sagt, was **tatsächlich**
+geleistet wurde. Beides darf sich unterscheiden — und gerade die Differenz ist die Grundlage
+für Lohn und Trinkgeld.
+
+| Typ | Rolle |
+|---|---|
+| `TimeInterval` | eindeutiger Zeitraum der tatsächlichen Arbeit |
+| `Break` | Pause als eigenes Wertobjekt, nie ein Boolean auf der Schicht |
+| `ShiftCorrection` | Delta **mit Grund**, nie ein Überschreiben der Zeit |
+| `ActualShift` | Brutto minus Pausen plus Korrektur = Netto |
+| `TimeLedger` | Aggregation pro Person für die spätere Abrechnung |
+
+### 12.2 Die Invarianten
+
+- Pause liegt **vollständig** innerhalb der Schicht (`TimeInterval.contains(TimeInterval)`).
+- Pausen überlappen nicht — sonst würde dieselbe Zeit zweimal abgezogen.
+- Angrenzende Pausen sind erlaubt.
+- Netto darf nicht negativ werden. Ein negativer Wert wird **abgelehnt**, nicht auf null
+  gesetzt.
+- Korrekturen sind eigene Werte mit Grund; eine Korrektur ohne Grund wird abgelehnt.
+
+**Merksatz 23:** Nettozeit = Brutto − Pausen + Korrekturen. Negative Nettozeit ist ein
+fachlicher Fehler, kein Zellenwert, den man aufrunden kann.
+
+**Merksatz 24:** Eine Korrektur ist ein **eigener, begründeter Wert**. Das alte Ist wird
+dadurch nicht überschrieben — sonst wäre die Abrechnung später nicht reproduzierbar.
+
+### 12.3 Vollständige Produktionsdateien
+
+
+```java
+package de.shiftfair.tracking;
+
+import de.shiftfair.time.TimeInterval;
+
+/** Eine Pause als eigenes Wertobjekt — kein Boolean auf der Schicht. */
+public record Break(TimeInterval interval) {
+
+    public Break {
+        if (interval == null) {
+            throw new IllegalArgumentException("interval must not be null");
+        }
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.tracking;
+
+import java.time.Duration;
+
+/** Nachvollziehbare Korrektur: Delta plus Grund, nie ein Überschreiben der Ist-Zeit. */
+public record ShiftCorrection(Duration delta, String reason) {
+
+    public ShiftCorrection {
+        if (delta == null) {
+            throw new IllegalArgumentException("delta must not be null");
+        }
+        if (!delta.isZero() && (reason == null || reason.isBlank())) {
+            throw new IllegalArgumentException("a non-zero correction needs a reason");
+        }
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.tracking;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+
+import de.shiftfair.employee.Qualification;
+import de.shiftfair.time.TimeInterval;
+
+/**
+* Tatsächlich geleistete Schicht mit Pausen und eigenen Korrekturen.
+* Die Nettozeit wird nie stillschweigend nach unten korrigiert.
+*/
+public record ActualShift(UUID employeeId,
+                          Qualification role,
+                          TimeInterval interval,
+                          List<Break> breaks,
+                          List<ShiftCorrection> corrections) {
+
+    public ActualShift {
+        if (employeeId == null || role == null || interval == null
+                || breaks == null || corrections == null) {
+            throw new IllegalArgumentException("all components must not be null");
+        }
+        for (Break pause : breaks) {
+            if (pause == null) {
+                throw new IllegalArgumentException("breaks must not contain null");
+            }
+        }
+        for (ShiftCorrection correction : corrections) {
+            if (correction == null) {
+                throw new IllegalArgumentException("corrections must not contain null");
+            }
+        }
+
+        List<Break> breakCopy = List.copyOf(breaks);
+        for (Break pause : breakCopy) {
+            if (!interval.contains(pause.interval())) {
+                throw new IllegalArgumentException("break must be fully inside the shift");
+            }
+        }
+        for (int i = 0; i < breakCopy.size(); i++) {
+            for (int j = i + 1; j < breakCopy.size(); j++) {
+                if (breakCopy.get(i).interval().overlaps(breakCopy.get(j).interval())) {
+                    throw new IllegalArgumentException("breaks must not overlap");
+                }
+            }
+        }
+
+        Duration net = interval.getDuration();
+        for (Break pause : breakCopy) {
+            net = net.minus(pause.interval().getDuration());
+        }
+        List<ShiftCorrection> correctionCopy = List.copyOf(corrections);
+        for (ShiftCorrection correction : correctionCopy) {
+            net = net.plus(correction.delta());
+        }
+        if (net.isNegative()) {
+            throw new IllegalArgumentException("net duration must not be negative");
+        }
+
+        breaks = breakCopy;
+        corrections = correctionCopy;
+    }
+
+    public Duration grossDuration() {
+        return interval.getDuration();
+    }
+
+    public Duration breakDuration() {
+        Duration total = Duration.ZERO;
+        for (Break pause : breaks) {
+            total = total.plus(pause.interval().getDuration());
+        }
+        return total;
+    }
+
+    public Duration correctionDuration() {
+        Duration total = Duration.ZERO;
+        for (ShiftCorrection correction : corrections) {
+            total = total.plus(correction.delta());
+        }
+        return total;
+    }
+
+    public Duration netDuration() {
+        return grossDuration().minus(breakDuration()).plus(correctionDuration());
+    }
+
+    public long netMinutes() {
+        return netDuration().toMinutes();
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.tracking;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+
+/** Aggregiert Ist-Schichten pro Person — die Basis für die spätere Abrechnung. */
+public class TimeLedger {
+
+    private final List<ActualShift> shifts = new ArrayList<>();
+
+    public void add(ActualShift shift) {
+        if (shift == null) {
+            throw new IllegalArgumentException("shift must not be null");
+        }
+        for (ActualShift existing : shifts) {
+            if (existing.employeeId().equals(shift.employeeId())
+                    && existing.interval().overlaps(shift.interval())) {
+                throw new IllegalArgumentException(
+                        "overlapping actual shift for " + shift.employeeId());
+            }
+        }
+        shifts.add(shift);
+    }
+
+    public List<ActualShift> findByEmployee(UUID employeeId) {
+        if (employeeId == null) {
+            throw new IllegalArgumentException("employeeId must not be null");
+        }
+        return shifts.stream()
+                .filter(s -> s.employeeId().equals(employeeId))
+                .sorted(Comparator.comparing(s -> s.interval().start()))
+                .toList();
+    }
+
+    public List<ActualShift> findAll() {
+        return shifts.stream()
+                .sorted(Comparator.comparing((ActualShift s) -> s.employeeId())
+                        .thenComparing(s -> s.interval().start()))
+                .toList();
+    }
+
+    public Duration netDurationFor(UUID employeeId) {
+        Duration total = Duration.ZERO;
+        for (ActualShift shift : findByEmployee(employeeId)) {
+            total = total.plus(shift.netDuration());
+        }
+        return total;
+    }
+
+    public long netMinutesFor(UUID employeeId) {
+        return netDurationFor(employeeId).toMinutes();
+    }
+}
+```
+
+
+
+
+
+### 12.4 Warum die Aggregation im Ledger liegt
+
+`netDurationFor(...)` summiert die Nettozeiten mehrerer Ist-Schichten derselben Person.
+Das gehört nicht in `Employee` (der Mitarbeiter kennt seine Einsätze nicht) und nicht in
+die Abrechnung (die später nur freigegebene Zeiten sehen darf). Der Ledger ist die
+Übergabestelle.
+
+`toMinutes()` liefert ganze Minuten. Für Cent-genaue Verteilung später zählt die
+Nettoarbeitszeit — nicht die geplante Zeit und nicht die Bruttozeit.
+
+**Merksatz 25:** Plane und Ist getrennt zu halten ist keine Spielerei: Erst daraus entsteht
+die Frage, die SHF-008 beantworten muss — wer wurde wofür bezahlt?
+
+### 12.5 Tests als Verhalten
+
+Die vollständigen Tests `ActualShiftTest` und `TimeLedgerTest` stehen in Anhang A.5. Sie
+decken Pausen außerhalb, überlappende Pausen, angrenzende Pausen, Korrekturen, negative
+Nettozeit, defensive Kopien, Aggregation mehrerer Schichten, getrennte Personen,
+überlappende Ist-Schichten und null-Eingaben ab.
+
+
+---
+
+## 13. Merksätze — vollständige Liste
 
 | Nr. | Merksatz |
 |---|---|
@@ -2575,6 +2839,9 @@ SHF-011 wiederverwendbar.
 | 20 | Ein Validator liefert einen Grund, kein `false`. |
 | 21 | Erst Identität, dann Zustand, dann Fähigkeit, dann Zeit, dann Kollision. |
 | 22 | `fail fast` und Konfliktliste sind zwei Rückgabeformen desselben Prinzips. |
+| 23 | Netto = Brutto − Pausen + Korrekturen; negativ ist ein Fehler. |
+| 24 | Korrekturen sind eigene, begründete Werte — kein Überschreiben. |
+| 25 | Plan und Ist getrennt zu halten ermöglicht erst die spätere Abrechnung. |
 
 
 ---
@@ -3809,6 +4076,322 @@ final class OperationTestData {
             new Location(VenueType.BAR, 120, false, true, BERLIN);
 
     private OperationTestData() {
+    }
+}
+```
+
+
+
+
+
+### A.5 Ist-Zeiten und Pausen
+
+
+```java
+package de.shiftfair.tracking;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+@DisplayName("Ist-Schicht – Pause")
+class BreakTest {
+
+    @Test
+    @DisplayName("null als Intervall wird abgelehnt")
+    void nullIntervalIsRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new Break(null));
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.tracking;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.time.Duration;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+@DisplayName("Ist-Schicht – Korrektur")
+class ShiftCorrectionTest {
+
+    @Test
+    @DisplayName("Delta und Grund werden validiert")
+    void deltaAndReasonAreValidated() {
+        assertAll(
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ShiftCorrection(null, "Grund")),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ShiftCorrection(Duration.ofMinutes(15), "  ")),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ShiftCorrection(Duration.ofMinutes(15), null))
+        );
+    }
+
+    @Test
+    @DisplayName("eine Null-Korrektur benötigt keinen Grund")
+    void zeroCorrectionNeedsNoReason() {
+        assertDoesNotThrow(() -> new ShiftCorrection(Duration.ZERO, null));
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.tracking;
+
+import static de.shiftfair.tracking.TrackingTestData.ADJACENT_BREAK;
+import static de.shiftfair.tracking.TrackingTestData.ANNA;
+import static de.shiftfair.tracking.TrackingTestData.BREAK;
+import static de.shiftfair.tracking.TrackingTestData.OVERLAPPING_BREAK;
+import static de.shiftfair.tracking.TrackingTestData.OUTSIDE_BREAK;
+import static de.shiftfair.tracking.TrackingTestData.SHIFT;
+import static de.shiftfair.tracking.TrackingTestData.correction;
+import static de.shiftfair.tracking.TrackingTestData.shift;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import de.shiftfair.employee.Qualification;
+
+@DisplayName("Ist-Schicht – Nettozeit")
+class ActualShiftTest {
+
+    @Test
+    @DisplayName("alle Komponenten müssen gesetzt sein")
+    void allComponentsMustBePresent() {
+        assertAll(
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ActualShift(null, Qualification.SERVICE,
+                                SHIFT, List.of(), List.of())),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ActualShift(ANNA, null, SHIFT, List.of(), List.of())),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ActualShift(ANNA, Qualification.SERVICE,
+                                null, List.of(), List.of())),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ActualShift(ANNA, Qualification.SERVICE,
+                                SHIFT, null, List.of())),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new ActualShift(ANNA, Qualification.SERVICE,
+                                SHIFT, List.of(), null))
+        );
+    }
+
+    @Test
+    @DisplayName("Pause außerhalb der Schicht wird abgelehnt")
+    void breakOutsideShiftIsRejected() {
+        assertThrows(IllegalArgumentException.class,
+                () -> shift(ANNA, SHIFT, List.of(new Break(OUTSIDE_BREAK)), List.of()));
+    }
+
+    @Test
+    @DisplayName("überlappende Pausen werden abgelehnt")
+    void overlappingBreaksAreRejected() {
+        assertThrows(IllegalArgumentException.class,
+                () -> shift(ANNA, SHIFT,
+                        List.of(new Break(BREAK), new Break(OVERLAPPING_BREAK)), List.of()));
+    }
+
+    @Test
+    @DisplayName("angrenzende Pausen werden nur einmal abgezogen")
+    void adjacentBreaksAreCountedOnce() {
+        ActualShift shift = shift(ANNA, SHIFT,
+                List.of(new Break(BREAK), new Break(ADJACENT_BREAK)), List.of());
+        assertAll(
+                () -> assertEquals(Duration.ofHours(2), shift.grossDuration()),
+                () -> assertEquals(Duration.ofHours(1), shift.breakDuration()),
+                () -> assertEquals(Duration.ofHours(1), shift.netDuration()),
+                () -> assertEquals(60, shift.netMinutes())
+        );
+    }
+
+    @Test
+    @DisplayName("Korrektur verändert die Nettozeit nachvollziehbar")
+    void correctionChangesNetDuration() {
+        ActualShift shift = shift(ANNA, SHIFT, List.of(new Break(BREAK)),
+                List.of(correction(Duration.ofMinutes(15))));
+        assertEquals(105, shift.netMinutes());
+    }
+
+    @Test
+    @DisplayName("negative Nettozeit wird abgelehnt")
+    void negativeNetDurationIsRejected() {
+        assertThrows(IllegalArgumentException.class,
+                () -> shift(ANNA, SHIFT, List.of(new Break(BREAK)),
+                        List.of(correction(Duration.ofHours(-3)))));
+    }
+
+    @Test
+    @DisplayName("externe Listenänderung verändert die Ist-Schicht nicht")
+    void externalListMutationDoesNotChangeShift() {
+        List<Break> breaks = new ArrayList<>();
+        breaks.add(new Break(BREAK));
+        ActualShift shift = shift(ANNA, SHIFT, breaks, List.of());
+        breaks.clear();
+
+        assertEquals(90, shift.netMinutes());
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.tracking;
+
+import static de.shiftfair.tracking.TrackingTestData.ANNA;
+import static de.shiftfair.tracking.TrackingTestData.BERTI;
+import static de.shiftfair.tracking.TrackingTestData.BREAK;
+import static de.shiftfair.tracking.TrackingTestData.OVERLAPPING_SHIFT;
+import static de.shiftfair.tracking.TrackingTestData.SECOND_SHIFT;
+import static de.shiftfair.tracking.TrackingTestData.SHIFT;
+import static de.shiftfair.tracking.TrackingTestData.shift;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.util.List;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+@DisplayName("Ist-Zeiten – Aggregation")
+class TimeLedgerTest {
+
+    @Test
+    @DisplayName("mehrere Ist-Schichten derselben Person aggregieren korrekt")
+    void multipleShiftsAreAggregated() {
+        TimeLedger ledger = new TimeLedger();
+        ledger.add(shift(ANNA, SHIFT, List.of(new Break(BREAK)), List.of()));
+        ledger.add(shift(ANNA, SECOND_SHIFT, List.of(), List.of()));
+
+        assertAll(
+                () -> assertEquals(Duration.ofMinutes(150), ledger.netDurationFor(ANNA)),
+                () -> assertEquals(150, ledger.netMinutesFor(ANNA)),
+                () -> assertEquals(2, ledger.findByEmployee(ANNA).size())
+        );
+    }
+
+    @Test
+    @DisplayName("andere Personen werden getrennt aggregiert")
+    void differentEmployeesAreSeparate() {
+        TimeLedger ledger = new TimeLedger();
+        ledger.add(shift(ANNA, SHIFT, List.of(new Break(BREAK)), List.of()));
+        ledger.add(shift(BERTI, SHIFT, List.of(), List.of()));
+
+        assertAll(
+                () -> assertEquals(90, ledger.netMinutesFor(ANNA)),
+                () -> assertEquals(120, ledger.netMinutesFor(BERTI))
+        );
+    }
+
+    @Test
+    @DisplayName("überlappende Ist-Schichten derselben Person werden abgelehnt")
+    void overlappingActualShiftsAreRejected() {
+        TimeLedger ledger = new TimeLedger();
+        ledger.add(shift(ANNA, SHIFT, List.of(), List.of()));
+        assertThrows(IllegalArgumentException.class,
+                () -> ledger.add(shift(ANNA, OVERLAPPING_SHIFT, List.of(), List.of())));
+    }
+
+    @Test
+    @DisplayName("unbekannte Person liefert null, Ausgaben sind unveränderlich")
+    void unknownEmployeeAndUnmodifiableOutputs() {
+        TimeLedger ledger = new TimeLedger();
+        ledger.add(shift(ANNA, SHIFT, List.of(), List.of()));
+        assertAll(
+                () -> assertTrue(ledger.findByEmployee(BERTI).isEmpty()),
+                () -> assertEquals(Duration.ZERO, ledger.netDurationFor(BERTI)),
+                () -> assertThrows(UnsupportedOperationException.class, () -> ledger.findAll().clear())
+        );
+    }
+
+    @Test
+    @DisplayName("null wird abgelehnt")
+    void nullIsRejected() {
+        TimeLedger ledger = new TimeLedger();
+        assertAll(
+                () -> assertThrows(IllegalArgumentException.class, () -> ledger.add(null)),
+                () -> assertThrows(IllegalArgumentException.class, () -> ledger.findByEmployee(null)),
+                () -> assertThrows(IllegalArgumentException.class, () -> ledger.netDurationFor(null))
+        );
+    }
+}
+```
+
+
+
+
+
+```java
+package de.shiftfair.tracking;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+import de.shiftfair.employee.Qualification;
+import de.shiftfair.time.TimeInterval;
+
+final class TrackingTestData {
+
+    static final UUID ANNA = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    static final UUID BERTI = UUID.fromString("00000000-0000-0000-0000-000000000002");
+
+    static final Instant T10 = Instant.parse("2026-12-07T10:00:00Z");
+    static final Instant T1030 = Instant.parse("2026-12-07T10:30:00Z");
+    static final Instant T1045 = Instant.parse("2026-12-07T10:45:00Z");
+    static final Instant T11 = Instant.parse("2026-12-07T11:00:00Z");
+    static final Instant T1130 = Instant.parse("2026-12-07T11:30:00Z");
+    static final Instant T12 = Instant.parse("2026-12-07T12:00:00Z");
+    static final Instant T13 = Instant.parse("2026-12-07T13:00:00Z");
+
+    static final TimeInterval SHIFT = new TimeInterval(T10, T12);
+    static final TimeInterval SECOND_SHIFT = new TimeInterval(T12, T13);
+    static final TimeInterval OVERLAPPING_SHIFT = new TimeInterval(T11, T13);
+    static final TimeInterval BREAK = new TimeInterval(T1030, T11);
+    static final TimeInterval OVERLAPPING_BREAK = new TimeInterval(T1045, T1130);
+    static final TimeInterval ADJACENT_BREAK = new TimeInterval(T11, T1130);
+    static final TimeInterval OUTSIDE_BREAK = new TimeInterval(T12, T13);
+
+    private TrackingTestData() {
+    }
+
+    static ActualShift shift(UUID employeeId,
+                             TimeInterval interval,
+                             List<Break> breaks,
+                             List<ShiftCorrection> corrections) {
+        return new ActualShift(employeeId, Qualification.SERVICE, interval, breaks, corrections);
+    }
+
+    static ShiftCorrection correction(Duration delta) {
+        return new ShiftCorrection(delta, delta.isZero() ? "" : "Korrektur");
     }
 }
 ```
